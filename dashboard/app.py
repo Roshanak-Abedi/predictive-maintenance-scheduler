@@ -14,6 +14,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.append(str(SRC_DIR))
 
 from data_loader import DEFAULT_DATABASE_PATH, SENSOR_COLUMNS, SUBSETS, load_subset_frame
+from compare_models import build_comparison_table
 from predict_rul import predict_latest_rul
 from scheduler import generate_schedule
 
@@ -51,6 +52,27 @@ def load_optional_artifacts(subset: str):
         feature_importance = pd.read_csv(importance_path)
 
     return metadata, feature_importance
+
+
+@st.cache_data
+def load_model_comparison(subset: str, source: str):
+    try:
+        comparison = build_comparison_table(
+            subset=subset,
+            source=source,
+            data_dir=DATA_DIR,
+            database_path=DATABASE_PATH,
+            models_dir=MODELS_DIR,
+            batch_size=256,
+        )
+    except Exception as error:
+        return None, str(error)
+
+    for column in ["MAE", "RMSE"]:
+        comparison[column] = comparison[column].apply(
+            lambda value: round(value, 3) if isinstance(value, float) else value
+        )
+    return comparison, None
 
 
 st.set_page_config(page_title="Predictive Maintenance Scheduler", layout="wide")
@@ -162,6 +184,14 @@ if training_metadata is not None:
             f"{uncertainty_metrics['calibration_coverage']:.0%} calibration coverage"
         )
     st.caption(f"Subset: {training_metadata['subset']} | Source: {training_metadata['source']}")
+
+comparison_df, comparison_error = load_model_comparison(selected_subset, selected_source)
+st.subheader("Model Comparison")
+if comparison_df is not None:
+    st.dataframe(comparison_df, width="stretch", hide_index=True)
+    st.caption("Official test metrics for available saved models. Lower MAE/RMSE is better.")
+else:
+    st.caption(f"Model comparison is not available yet: {comparison_error}")
 
 st.subheader("Sensor Trend")
 sensor_choice = st.selectbox("Sensor", SENSOR_COLUMNS, index=10)
