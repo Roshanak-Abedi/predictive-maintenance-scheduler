@@ -25,6 +25,15 @@ from preprocessing import (
     drop_constant_features,
     normalize_sensor_features,
 )
+from uncertainty import (
+    DEFAULT_ALPHA,
+    DEFAULT_LOWER_QUANTILE,
+    DEFAULT_UPPER_QUANTILE,
+    apply_conformal_interval,
+    conformal_correction,
+    estimate_tree_quantile_intervals,
+    interval_coverage,
+)
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -49,7 +58,10 @@ def load_training_frame(
 def print_metrics(title: str, metrics: dict[str, float]) -> None:
     print(title)
     for metric_name, value in metrics.items():
-        print(f"  {metric_name.upper()}: {value:.3f}")
+        if isinstance(value, (int, float)):
+            print(f"  {metric_name.upper()}: {value:.3f}")
+        else:
+            print(f"  {metric_name.upper()}: {value}")
 
 
 def train_and_save_model(
@@ -108,6 +120,32 @@ def train_and_save_model(
     latest_test_predictions = (
         test_predictions.sort_values(["engine_id", "cycle"]).groupby("engine_id").tail(1)
     )
+    latest_test_features = test_feature_df.loc[latest_test_predictions.index, feature_columns]
+    lower, upper = estimate_tree_quantile_intervals(
+        model,
+        latest_test_features,
+        lower_quantile=DEFAULT_LOWER_QUANTILE,
+        upper_quantile=DEFAULT_UPPER_QUANTILE,
+    )
+    correction = conformal_correction(
+        latest_test_predictions["rul"],
+        lower,
+        upper,
+        alpha=DEFAULT_ALPHA,
+    )
+    interval_df = apply_conformal_interval(
+        latest_test_predictions["predicted_rul"].to_numpy(),
+        lower,
+        upper,
+        correction,
+    ).drop(columns=["predicted_rul"])
+    latest_test_predictions = latest_test_predictions.reset_index(drop=True)
+    latest_test_predictions = pd.concat([latest_test_predictions, interval_df], axis=1)
+    calibration_coverage = interval_coverage(
+        latest_test_predictions["rul"],
+        latest_test_predictions["rul_lower"],
+        latest_test_predictions["rul_upper"],
+    )
 
     metrics = {
         "cycle_level": {
@@ -136,6 +174,13 @@ def train_and_save_model(
                 )
             ),
         },
+        "uncertainty": {
+            "method": "random_forest_tree_quantiles_conformal",
+            "target_coverage": float(1 - DEFAULT_ALPHA),
+            "calibration_coverage": float(calibration_coverage),
+            "mean_interval_width": float(latest_test_predictions["interval_width"].mean()),
+            "calibration_engine_count": int(len(latest_test_predictions)),
+        },
     }
 
     feature_importance = (
@@ -151,6 +196,20 @@ def train_and_save_model(
     joblib.dump(model, subset_models_dir / "random_forest_rul.joblib")
     joblib.dump(scaler, subset_models_dir / "sensor_scaler.joblib")
     joblib.dump(feature_columns, subset_models_dir / "feature_columns.joblib")
+    uncertainty_config = {
+        "method": "random_forest_tree_quantiles_conformal",
+        "alpha": DEFAULT_ALPHA,
+        "target_coverage": 1 - DEFAULT_ALPHA,
+        "lower_quantile": DEFAULT_LOWER_QUANTILE,
+        "upper_quantile": DEFAULT_UPPER_QUANTILE,
+        "conformal_correction": correction,
+        "calibration_coverage": calibration_coverage,
+        "mean_interval_width": float(latest_test_predictions["interval_width"].mean()),
+        "narrow_width_threshold": 20.0,
+        "wide_width_threshold": 50.0,
+        "calibration_engine_count": int(len(latest_test_predictions)),
+    }
+    joblib.dump(uncertainty_config, subset_models_dir / "uncertainty_config.joblib")
     feature_importance.to_csv(subset_models_dir / "feature_importance.csv", index=False)
 
     metadata = {
@@ -183,6 +242,7 @@ def evaluate_on_official_test(
     model = joblib.load(subset_models_dir / "random_forest_rul.joblib")
     scaler = joblib.load(subset_models_dir / "sensor_scaler.joblib")
     feature_columns = joblib.load(subset_models_dir / "feature_columns.joblib")
+    uncertainty_config = joblib.load(subset_models_dir / "uncertainty_config.joblib")
 
     if source == "sqlite":
         test_df = load_from_sqlite(
@@ -203,14 +263,35 @@ def evaluate_on_official_test(
     latest_cycles = test_feature_df.groupby("engine_id", as_index=False)["cycle"].max()
     scoring_df = test_feature_df.merge(latest_cycles, on=["engine_id", "cycle"], how="inner")
     scoring_df["predicted_rul"] = model.predict(scoring_df[feature_columns])
+    lower, upper = estimate_tree_quantile_intervals(
+        model,
+        scoring_df[feature_columns],
+        lower_quantile=uncertainty_config["lower_quantile"],
+        upper_quantile=uncertainty_config["upper_quantile"],
+    )
+    interval_df = apply_conformal_interval(
+        scoring_df["predicted_rul"].to_numpy(),
+        lower,
+        upper,
+        uncertainty_config["conformal_correction"],
+    ).drop(columns=["predicted_rul"])
+    scoring_df = pd.concat([scoring_df.reset_index(drop=True), interval_df], axis=1)
 
-    evaluation_df = scoring_df[["engine_id", "predicted_rul"]].merge(
+    evaluation_df = scoring_df[
+        ["engine_id", "predicted_rul", "rul_lower", "rul_upper", "interval_width"]
+    ].merge(
         rul_targets, on="engine_id", how="inner"
     )
     return {
         "mae": float(mean_absolute_error(evaluation_df["rul"], evaluation_df["predicted_rul"])),
         "rmse": float(mean_squared_error(evaluation_df["rul"], evaluation_df["predicted_rul"]) ** 0.5),
         "r2": float(r2_score(evaluation_df["rul"], evaluation_df["predicted_rul"])),
+        "interval_coverage": interval_coverage(
+            evaluation_df["rul"],
+            evaluation_df["rul_lower"],
+            evaluation_df["rul_upper"],
+        ),
+        "mean_interval_width": float(evaluation_df["interval_width"].mean()),
     }
 
 

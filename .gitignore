@@ -11,6 +11,8 @@ models/*.json
 models/**/*.joblib
 models/**/*.json
 models/**/*.csv
+models/**/*.pt
+models/**/*.md
 src/__pycache__/
 data/*.db
 data/*.txt

@@ -104,11 +104,19 @@ engine_prediction = predictions_df.loc[predictions_df["engine_id"] == selected_e
 engine_schedule = schedule_df.loc[schedule_df["engine_id"] == selected_engine].iloc[0]
 engine_history = source_df.loc[source_df["engine_id"] == selected_engine].copy()
 
-col1, col2, col3 = st.columns(3)
+summary_columns = st.columns(4 if "rul_lower" in predictions_df.columns else 3)
+col1, col2, col3 = summary_columns[:3]
 col1.metric("Predicted RUL", f"{engine_prediction['predicted_rul']:.1f} cycles")
 col2.metric("Risk", engine_prediction["risk_category"])
 col3.metric("Next Step", engine_schedule["recommended_action"])
+if "rul_lower" in predictions_df.columns:
+    summary_columns[3].metric(
+        "Estimated Interval",
+        f"{engine_prediction['rul_lower']:.1f}-{engine_prediction['rul_upper']:.1f}",
+    )
 st.caption(f"Showing `{selected_split}` data from `{selected_source}` for `{selected_subset}`.")
+if "decision_note" in engine_schedule:
+    st.info(engine_schedule["decision_note"])
 
 st.subheader("Recommended Actions")
 st.dataframe(
@@ -146,6 +154,13 @@ if training_metadata is not None:
     metric_col1.metric("Cycle MAE", f"{cycle_metrics['mae']:.2f}")
     metric_col2.metric("Latest-cycle MAE", f"{latest_metrics['mae']:.2f}")
     metric_col3.metric("Cycle R²", f"{cycle_metrics['r2']:.2f}")
+    if "uncertainty" in training_metadata["metrics"]:
+        uncertainty_metrics = training_metadata["metrics"]["uncertainty"]
+        st.caption(
+            "Uncertainty: "
+            f"{uncertainty_metrics['target_coverage']:.0%} target interval, "
+            f"{uncertainty_metrics['calibration_coverage']:.0%} calibration coverage"
+        )
     st.caption(f"Subset: {training_metadata['subset']} | Source: {training_metadata['source']}")
 
 st.subheader("Sensor Trend")

@@ -40,3 +40,21 @@ def test_generate_schedule_adds_actions_and_dates():
     )
     assert schedule.loc[schedule["engine_id"] == 3, "recommended_action"].item() == "Routine monitoring"
 
+
+def test_generate_schedule_adds_uncertainty_note_when_available():
+    predictions = pd.DataFrame(
+        {
+            "engine_id": [1],
+            "predicted_rul": [25.0],
+            "risk_category": ["Medium Risk"],
+            "rul_lower": [10.0],
+            "rul_upper": [70.0],
+            "interval_width": [60.0],
+            "uncertainty_level": ["Wide"],
+        }
+    )
+
+    schedule = generate_schedule(predictions)
+
+    assert "decision_note" in schedule.columns
+    assert "increase monitoring" in schedule.loc[0, "decision_note"]
