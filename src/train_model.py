@@ -183,14 +183,6 @@ def train_and_save_model(
         },
     }
 
-    feature_importance = (
-        pd.DataFrame(
-            {"feature": feature_columns, "importance": model.feature_importances_}
-        )
-        .sort_values("importance", ascending=False)
-        .reset_index(drop=True)
-    )
-
     subset_models_dir = models_dir / normalized_subset
     subset_models_dir.mkdir(parents=True, exist_ok=True)
     joblib.dump(model, subset_models_dir / "random_forest_rul.joblib")
@@ -210,7 +202,6 @@ def train_and_save_model(
         "calibration_engine_count": int(len(latest_test_predictions)),
     }
     joblib.dump(uncertainty_config, subset_models_dir / "uncertainty_config.joblib")
-    feature_importance.to_csv(subset_models_dir / "feature_importance.csv", index=False)
 
     metadata = {
         "subset": normalized_subset,
